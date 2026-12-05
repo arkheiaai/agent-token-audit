@@ -36,12 +36,19 @@ Optional flags:
 ```bash
 # Audit last 3 days and scan your main repos directory for oversized AGENTS.md / CLAUDE.md / BOARD.md files
 python3 audit_agent_burn.py --days 3 --scan-dir ~/code --top 10
+
+# Compare estimated API list cost against your combined monthly flat subscription spend (USD)
+python3 audit_agent_burn.py --days 7 --monthly-plan-usd 400
+
+# Hide API cost estimates or exclude archived Codex sessions
+python3 audit_agent_burn.py --no-api-cost --no-archived
 ```
 
 ### What it checks
 
-- `~/.claude/projects/**/*.jsonl` — timestamp-exact token burn, avg context/turn, top sessions (with log size to spot immortal threads), and tool results `>= 10 KB`
-- `~/.codex/sessions/**/*.jsonl` — timestamp-exact token burn, avg context/turn, top sessions, and tool outputs `>= 10 KB`
+- `~/.claude/projects/**/*.jsonl` — timestamp-exact token burn, per-model breakdown (with estimated public API list cost), avg context/turn, top sessions (with log size to spot immortal threads), and tool results `>= 10 KB`
+- `~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl` — timestamp-exact token burn (including retired/archived threads so Before/After audits stay accurate), per-model breakdown, avg context/turn, top sessions, and tool outputs `>= 10 KB`
+- **API-equivalent cost summary** — conservative lower-bound estimate using standard short-context public API list prices with prompt caching (excludes `> 272k` long-context surcharges and 1-hour cache-write multipliers); pass `--monthly-plan-usd` to see your API-to-subscription multiplier
 - `~/.codex/automations/*/memory.md` — active vs. paused automations and bloated append-only memory files
 - Oversized `AGENTS.md`, `CLAUDE.md`, `DONE.md`, `BOARD.md`, and `MEMORY.md` files in `~` and `--scan-dir`
 
