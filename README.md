@@ -23,6 +23,23 @@ Even with >97% prompt-cache hit rates, carrying 200k–270k tokens per turn acro
 - **Speed:** slows every tool turn down (and causes brutal prefill stalls whenever a >5 min pause evicts the KV cache).
 - **Signal quality:** stale logs, repeated screenshots, and giant markdown dumps dilute attention ("context rot"), leading to more retries and even slower runs.
 
+## Before vs. After (one laptop, normalised per turn & per day)
+
+Comparing the original 7-day baseline (ending 1 Dec) against a clean 4-day post-cleanup window (2–6 Dec, measured with `audit_agent_burn.py --days 4 --monthly-plan-usd 480`):
+
+| Metric | Before (7d to 1 Dec) | After (4d, 2–6 Dec) | Change |
+| :--- | ---: | ---: | ---: |
+| **Codex avg context / turn** | 193.4k | 71.6k | **-63%** |
+| **Codex daily burn** | 1.28B / day | 473M / day | **-63%** |
+| **Claude Code avg context / turn** | 270.1k | 150.1k | **-44%** |
+| **Shared task board (`BOARD.md`)** | 5.13 MB | 106 KB | **-98%** |
+| **Automation `memory.md` total** | 3.0 MB | 53.6 KB | **-98%** |
+| **Codex flagship share (`gpt-6.2-astra`)** | 93% *(4 Dec 48h)* | 22.8% *(last 24h)* | **-70 pts** |
+
+*(On Claude Code, daily turn volume actually grew 3.3x once leaner turns stopped stalling out.)*
+
+Even after cutting context bloat roughly in half and with >97% prompt caching, the 4-day post-cleanup workload still priced out at **$2,355 ($4,121/week, or $17,663/month)** at conservative short-context public API list rates against **~$480/month** in combined flat 20x subscriptions (~37x spread, excluding >272k long-context surcharges).
+
 ## Quick start
 
 Requires Python 3.9+. Standard library only. Strictly read-only, zero network calls, and never prints prompt text or secrets.
