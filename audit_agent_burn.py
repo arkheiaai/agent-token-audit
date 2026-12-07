@@ -41,6 +41,7 @@ MODEL_RATES_USD_PER_1M = (
     ("gpt-6-astra", (10.00, 10.00, 1.00, 50.00)),
     ("gpt-6.2-sol", (2.00, 2.00, 0.10, 10.00)),
     ("gpt-6.1-sol", (2.00, 2.00, 0.10, 10.00)),
+    ("gpt-6-sol", (2.00, 2.00, 0.20, 10.00)),
     # OpenAI GPT-5 / Codex
     ("gpt-5.4", (2.50, 2.50, 0.25, 15.00)),
     ("gpt-5.2", (1.75, 1.75, 0.175, 14.00)),
@@ -470,7 +471,9 @@ def main():
     cutoff_iso = cutoff_dt.isoformat()
     cutoff_ts = cutoff_dt.timestamp()
 
-    print(f"=== AGENT TOKEN & CONTEXT AUDIT (last {args.days}d, read-only) ===\n")
+    win_start = cutoff_dt.strftime("%Y-%m-%d %H:%M UTC")
+    win_end = now.strftime("%Y-%m-%d %H:%M UTC")
+    print(f"=== AGENT TOKEN & CONTEXT AUDIT (last {args.days}d: {win_start} -> {win_end}, read-only) ===\n")
 
     claude_usd = 0.0
     codex_usd = 0.0

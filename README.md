@@ -25,20 +25,26 @@ Even with >97% prompt-cache hit rates, carrying 200k–270k tokens per turn acro
 
 ## Before vs. After (one laptop, normalised per turn & per day)
 
-Comparing the original 7-day baseline (ending 1 Dec) against a clean 4-day post-cleanup window (2–6 Dec, measured with `audit_agent_burn.py --days 4 --monthly-plan-usd 480`):
+Comparing the original 7-day baseline (ending `2026-12-01`) against a 5-day post-cleanup window (`2026-12-02 08:23 UTC` to `2026-12-07 08:23 UTC`, measured with `audit_agent_burn.py --days 5 --monthly-plan-usd 480`):
 
-| Metric | Before (7d to 1 Dec) | After (4d, 2–6 Dec) | Change |
+| Metric | Before (7d to 2026-12-01) | After (5d: 2026-12-02 08:23 -> 2026-12-07 08:23 UTC) | Change |
 | :--- | ---: | ---: | ---: |
-| **Codex avg context / turn** | 193.4k | 71.6k | **-63%** |
-| **Codex daily burn** | 1.28B / day | 473M / day | **-63%** |
-| **Claude Code avg context / turn** | 270.1k | 150.1k | **-44%** |
-| **Shared task board (`BOARD.md`)** | 5.13 MB | 106 KB | **-98%** |
-| **Automation `memory.md` total** | 3.0 MB | 53.6 KB | **-98%** |
-| **Codex flagship share (`gpt-6.2-astra`)** | 93% *(4 Dec 48h)* | 22.8% *(last 24h)* | **-70 pts** |
+| **Codex avg context / turn** | 193.4k | 72.5k | **-63%** |
+| **Codex daily burn** | 1.28B / day | 445.5M / day | **-65%** |
+| **Claude Code avg context / turn** | 270.1k | 148.4k *(130.1k last 24h)* | **-45%** |
+| **Shared task board (`BOARD.md`)** | 5.13 MB | 106.1 KB | **-98%** |
+| **Automation `memory.md` total** | 3.0 MB | 54.0 KB | **-98%** |
+| **Codex flagship share (`gpt-6.2-astra`)** | 93% *(48h audit, 4 Dec)* | 28.7% *(last 24h to 2026-12-07 08:23 UTC)* | **-64 pts** |
 
-*(On Claude Code, daily turn volume actually grew 3.3x once leaner turns stopped stalling out.)*
+*(On Claude Code, daily turn volume grew ~3x once leaner turns stopped stalling out.)*
 
-Even after cutting context bloat roughly in half and with >97% prompt caching, the 4-day post-cleanup workload still priced out at **$2,355 ($4,121/week, or $17,663/month)** at conservative short-context public API list rates against **~$480/month** in combined flat 20x subscriptions (~37x spread, excluding >272k long-context surcharges).
+Over that exact 5-day post-cleanup window (`6,549.7M` tokens, >97% prompt-cached), standard short-context public API list prices work out to **$2,646.76** (**$3,705/week**, or **$15,881/month** run-rate) compared with **~$480/month** in combined flat 20x subscriptions (**~33x below public API list prices**). This compares local token logs against published API list rates only; it does not establish provider internal compute economics.
+
+### What this script does NOT do
+
+- Does not read, log, or transmit prompt text, code, or secrets (zero network calls, strictly read-only).
+- Does not model `>272k` long-context API surcharges or 1-hour cache-write multipliers (so API list estimates are a conservative lower bound).
+- Does not measure code quality, test pass rates, or provider internal margins.
 
 ## Quick start
 
