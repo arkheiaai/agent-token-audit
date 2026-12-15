@@ -37,6 +37,7 @@ MODEL_RATES_USD_PER_1M = (
     ("claude-sonnet-4", (3.00, 3.75, 0.30, 15.00)),
     ("claude-haiku-4", (1.00, 1.25, 0.10, 5.00)),
     # OpenAI GPT-6 / Codex
+    ("gpt-6.3-astra", (8.00, 8.00, 0.40, 40.00)),
     ("gpt-6.2-astra", (8.00, 8.00, 0.40, 40.00)),
     ("gpt-6-astra", (10.00, 10.00, 1.00, 50.00)),
     ("gpt-6.2-sol", (2.00, 2.00, 0.10, 10.00)),
@@ -183,11 +184,130 @@ def audit_codex_automations():
     return rows
 
 
+def analyze_compaction_regimes(session_seqs: dict, min_pre_compaction_tok: int):
+    buckets = {
+        "short": {"sessions": 0, "turns": 0, "tok": 0},
+        "med": {"sessions": 0, "turns": 0, "tok": 0},
+        "long": {"sessions": 0, "turns": 0, "tok": 0},
+    }
+    first50_tok = 0
+    first50_turns = 0
+    post_comp2_tok = 0
+    post_comp2_turns = 0
+    total_compactions = 0
+    thrashing = []
+
+    for rel, pairs in session_seqs.items():
+        if not pairs:
+            continue
+        pairs.sort(key=lambda x: x[0])
+        seq = [tok for _, tok in pairs]
+        n = len(seq)
+        s = sum(seq)
+        if n <= 150:
+            b = buckets["short"]
+        elif n <= 500:
+            b = buckets["med"]
+        else:
+            b = buckets["long"]
+        b["sessions"] += 1
+        b["turns"] += n
+        b["tok"] += s
+
+        if n >= 20:
+            head = seq[:50]
+            first50_tok += sum(head)
+            first50_turns += len(head)
+
+        comps = 0
+        for i in range(1, n):
+            prev_tok = seq[i - 1]
+            cur_tok = seq[i]
+            if prev_tok >= min_pre_compaction_tok and cur_tok < prev_tok * 0.6:
+                comps += 1
+            if comps >= 2:
+                post_comp2_tok += cur_tok
+                post_comp2_turns += 1
+        total_compactions += comps
+        if comps >= 5:
+            thrashing.append((comps, n, s / n if n else 0.0, rel))
+
+    thrashing.sort(key=lambda x: (-x[0], -x[1]))
+    return {
+        "buckets": buckets,
+        "first50_tok": first50_tok,
+        "first50_turns": first50_turns,
+        "post_comp2_tok": post_comp2_tok,
+        "post_comp2_turns": post_comp2_turns,
+        "total_compactions": total_compactions,
+        "thrashing": thrashing,
+    }
+
+
+def print_compaction_summary(label: str, comp: dict, top_n: int):
+    if not comp:
+        return
+    b = comp["buckets"]
+    tot_sess = b["short"]["sessions"] + b["med"]["sessions"] + b["long"]["sessions"]
+    if tot_sess == 0:
+        return
+
+    short_avg = (b["short"]["tok"] / b["short"]["turns"]) if b["short"]["turns"] else 0.0
+    med_avg = (b["med"]["tok"] / b["med"]["turns"]) if b["med"]["turns"] else 0.0
+    long_avg = (b["long"]["tok"] / b["long"]["turns"]) if b["long"]["turns"] else 0.0
+    post_avg = (
+        comp["post_comp2_tok"] / comp["post_comp2_turns"]
+        if comp["post_comp2_turns"]
+        else 0.0
+    )
+
+    print(
+        f"  {label} ({tot_sess} main sessions | {comp['total_compactions']:,} compactions detected):"
+    )
+    if b["short"]["turns"]:
+        print(
+            f"    Fresh / short (<=150 turns) : {b['short']['sessions']:4d} sessions | "
+            f"{b['short']['turns']:6,d} turns | avg {short_avg/1000:5.1f}k tok/turn"
+        )
+    if b["med"]["turns"]:
+        print(
+            f"    Medium (151-500 turns)      : {b['med']['sessions']:4d} sessions | "
+            f"{b['med']['turns']:6,d} turns | avg {med_avg/1000:5.1f}k tok/turn"
+        )
+    if b["long"]["turns"]:
+        print(
+            f"    Long (>500 turns)           : {b['long']['sessions']:4d} sessions | "
+            f"{b['long']['turns']:6,d} turns | avg {long_avg/1000:5.1f}k tok/turn"
+        )
+    if comp["post_comp2_turns"]:
+        tax_note = ""
+        if short_avg > 0 and post_avg > short_avg:
+            mult = post_avg / short_avg
+            saved_pct = (1.0 - short_avg / post_avg) * 100.0
+            extra_tok = (post_avg - short_avg) * comp["post_comp2_turns"]
+            tax_note = (
+                f" | {mult:.2f}x vs fresh (-{saved_pct:.0f}% by restarting; "
+                f"~{extra_tok/1e6:,.1f}M extra tok)"
+            )
+        print(
+            f"    Turns after compaction #2+  : {comp['post_comp2_turns']:6,d} turns | "
+            f"avg {post_avg/1000:5.1f}k tok/turn{tax_note}"
+        )
+    if comp["thrashing"]:
+        print("    Compaction-thrashing threads (>=5 compactions):")
+        for comps, turns, avg_tok, rel in comp["thrashing"][: min(4, top_n)]:
+            print(
+                f"      {comps:4d} compactions | {turns:5d} turns | "
+                f"avg {avg_tok/1000:5.1f}k/turn | {rel[:62]}"
+            )
+
+
 def audit_claude(cutoff_iso: str, cutoff_ts: float, top_n: int):
     proj_root = os.path.expanduser("~/.claude/projects")
     totals = defaultdict(int)
     by_model = defaultdict(lambda: defaultdict(int))
     by_session = defaultdict(lambda: defaultdict(int))
+    main_session_seqs = defaultdict(list)
     large_tools = defaultdict(lambda: [0, 0])
     files_scanned = 0
 
@@ -272,6 +392,8 @@ def audit_claude(cutoff_iso: str, cutoff_ts: float, top_n: int):
                             by_model[model][k] += v
                             by_session[rel][k] += v
                         by_session[rel]["file_bytes"] = st.st_size
+                        if "/subagents/" not in rel.replace("\\", "/"):
+                            main_session_seqs[rel].append((ts, tot))
             except OSError:
                 pass
 
@@ -284,6 +406,7 @@ def audit_claude(cutoff_iso: str, cutoff_ts: float, top_n: int):
         "by_model": by_model,
         "top_sessions": top_sessions,
         "large_tools": sorted(large_tools.items(), key=lambda x: -x[1][1])[:top_n],
+        "compaction": analyze_compaction_regimes(main_session_seqs, 100_000),
     }
 
 
@@ -298,6 +421,7 @@ def audit_codex(cutoff_iso: str, cutoff_ts: float, top_n: int, include_archived:
     totals = defaultdict(int)
     by_model = defaultdict(lambda: defaultdict(int))
     by_session = defaultdict(lambda: defaultdict(int))
+    session_seqs = defaultdict(list)
     large_outputs = [0, 0]
     files_scanned = 0
     archived_scanned = 0
@@ -386,6 +510,7 @@ def audit_codex(cutoff_iso: str, cutoff_ts: float, top_n: int, include_archived:
                                 by_model[cur_model][k] += v
                                 by_session[rel][k] += v
                             by_session[rel]["file_bytes"] = st.st_size
+                            session_seqs[rel].append((ts, tot))
                 except OSError:
                     pass
 
@@ -399,6 +524,7 @@ def audit_codex(cutoff_iso: str, cutoff_ts: float, top_n: int, include_archived:
         "by_model": by_model,
         "top_sessions": top_sessions,
         "large_outputs": large_outputs,
+        "compaction": analyze_compaction_regimes(session_seqs, 80_000),
     }
 
 
@@ -486,9 +612,11 @@ def main():
         t = claude["totals"]
         combined_tok += t["tot"]
         avg_ctx = (t["tot"] / t["turns"]) / 1000.0
+        cl_inp_all = t["in"] + t["cw"] + t["cr"]
+        cl_cache_pct = (100.0 * t["cr"] / cl_inp_all) if cl_inp_all else 0.0
         print(
             f"[Claude Code] {t['tot']/1e6:,.1f}M tokens | {t['turns']:,} turns | "
-            f"avg {avg_ctx:,.1f}k tok/turn | cache_read={t['cr']/1e6:,.1f}M | "
+            f"avg {avg_ctx:,.1f}k tok/turn | cache_read={t['cr']/1e6:,.1f}M ({cl_cache_pct:.1f}%) | "
             f"cache_write={t['cw']/1e6:,.1f}M | out={t['out']/1e6:,.2f}M"
         )
         claude_usd, unp = print_model_breakdown(
@@ -520,6 +648,8 @@ def main():
         t = codex["totals"]
         combined_tok += t["tot"]
         avg_ctx = (t["tot"] / t["turns"]) / 1000.0
+        cx_inp_all = t["cr"] + t["unc"]
+        cx_cache_pct = (100.0 * t["cr"] / cx_inp_all) if cx_inp_all else 0.0
         arch_note = (
             f" (incl. {codex['archived_files']} archived)"
             if codex.get("archived_files")
@@ -527,7 +657,7 @@ def main():
         )
         print(
             f"[Codex]       {t['tot']/1e6:,.1f}M tokens | {t['turns']:,} turns | "
-            f"avg {avg_ctx:,.1f}k tok/turn | cached={t['cr']/1e6:,.1f}M | "
+            f"avg {avg_ctx:,.1f}k tok/turn | cached={t['cr']/1e6:,.1f}M ({cx_cache_pct:.1f}%) | "
             f"uncached={t['unc']/1e6:,.1f}M | out={t['out']/1e6:,.2f}M{arch_note}"
         )
         codex_usd, unp = print_model_breakdown(
@@ -549,6 +679,17 @@ def main():
         print()
     else:
         print("[Codex] No recent sessions found in ~/.codex/sessions/\n")
+
+    # 2b. Compaction vs. Fresh-Restart Tax
+    has_cl_comp = claude and claude["totals"]["turns"] > 0 and claude.get("compaction")
+    has_cx_comp = codex and codex["totals"]["turns"] > 0 and codex.get("compaction")
+    if has_cl_comp or has_cx_comp:
+        print("[Compaction vs. Fresh-Restart Tax]")
+        if has_cl_comp:
+            print_compaction_summary("Claude Code", claude["compaction"], args.top)
+        if has_cx_comp:
+            print_compaction_summary("Codex", codex["compaction"], args.top)
+        print()
 
     # 3. API-equivalent cost summary
     if show_cost and combined_tok > 0:
@@ -608,6 +749,7 @@ def main():
     # 6. Summary guidance
     print("=== QUICK CHECKLIST ===")
     print("  • Avg context/turn > 100k? Retire multi-day threads; start fresh per task.")
+    print("  • Post-compaction turns > 2x fresh avg? Stop compacting; restart with a <=15-line handover.")
     print("  • Flagship model > 70% of turns? Default routine work to a lighter/faster model.")
     print("  • Markdown files > 50KB? Add an index or grep-only rule; never load whole.")
     print("  • Automation memory.md > 20KB? Rotate older runs to an archive file.")

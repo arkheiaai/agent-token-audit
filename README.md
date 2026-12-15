@@ -40,6 +40,62 @@ Comparing the original 7-day baseline (ending `2026-12-01`) against a 5-day post
 
 Over that exact 5-day post-cleanup window (`6,549.7M` tokens, >97% prompt-cached), standard short-context public API list prices work out to **$2,646.76** (**$3,705/week**, or **$15,881/month** run-rate) compared with **~$480/month** in combined flat 20x subscriptions (**~33x below public API list prices**). This compares local token logs against published API list rates only; it does not establish provider internal compute economics.
 
+## New in v2: Compaction vs. Fresh-Restart Tax (and Non-Blocking Claude Code Hook)
+
+After running a full follow-on 7-day window (`2026-12-07 11:23 UTC` to `2026-12-14 11:23 UTC` — total burn down **-52%** from baseline: `12.70B -> 6.10B`, `$2,474/week` conservative cached list cost), I added `[Compaction vs. Fresh-Restart Tax]` to `audit_agent_burn.py` to measure what actually happens when you keep auto-compacting instead of rotating to a fresh session with a short `<=15-line` handover:
+
+| Metric (7d to 2026-12-14, 1 laptop) | Claude Code (`47` main sessions) | Codex (`359` main sessions) |
+| :--- | ---: | ---: |
+| **Fresh / short (`<=150` turns)** | 101.3k tok/turn | 56.9k tok/turn |
+| **Long (`>500` turns)** | 230.8k tok/turn | 73.9k tok/turn |
+| **Turns after compaction #2+** | **229.4k** (`4,464` turns) | **73.9k** (`30,100` turns) |
+| **Compaction tax vs. fresh** | **2.26x** (`-56%` by restarting) | **1.30x** (`-23%` by restarting) |
+| **Extra tokens burned past compaction #2** | **~571.8M** | **~511.3M** |
+| **Compactions detected** | 53 *(worst threads: 14 each)* | 685 *(worst threads: 62–110 each)* |
+
+Claude Code and Codex compact very differently: Claude leaves a high post-compaction floor (`2.26x` heavier per turn), whereas Codex holds a tighter token floor (`1.30x`) by lossy-compacting single long threads 60–110 times. Together, staying past compaction #2 burned **~1.08B extra tokens** in one week.
+
+### Optional drop-in fix: `claude_compaction_guard.py` (non-blocking Claude Code hook)
+
+Measuring the leak doesn't stop it, and hard turn-cap blockers that reject prompts at 2 AM are worse than the burn they try to fix. [`claude_compaction_guard.py`](./claude_compaction_guard.py) is a tiny, zero-dependency, **strictly non-blocking** Claude Code hook (`PreCompact` + `SessionStart` with `matcher: "compact"`):
+
+- Always exits `0` — **never** blocks prompts, rejects work, or stalls overnight runs.
+- Tracks compactions per `session_id` in your OS temp directory (never reads prompts or code; zero network calls).
+- Once a session reaches `--threshold` (default `2`, or `1` to nudge right at the first compaction), it shows a visible `=== ROTATE SESSION ===` terminal banner and injects a reminder for Claude to finish its current atomic step, write a `<=15-line` handover (state, exact file paths + SHA, dead ends ruled out, next step), and print a copy-pasteable `Read <handover> and continue.` one-liner for a fresh session.
+
+Add to `~/.claude/settings.json` (adjust the script path and `--threshold 1` or `2`):
+
+```json
+{
+  "hooks": {
+    "PreCompact": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/claude_compaction_guard.py --event precompact --threshold 1",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/claude_compaction_guard.py --event postcompact --threshold 1",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
 ### What this script does NOT do
 
 - Does not read, log, or transmit prompt text, code, or secrets (zero network calls, strictly read-only).
@@ -69,8 +125,9 @@ python3 audit_agent_burn.py --no-api-cost --no-archived
 
 ### What it checks
 
-- `~/.claude/projects/**/*.jsonl` — timestamp-exact token burn, per-model breakdown (with estimated public API list cost), avg context/turn, top sessions (with log size to spot immortal threads), and tool results `>= 10 KB`
-- `~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl` — timestamp-exact token burn (including retired/archived threads so Before/After audits stay accurate), per-model breakdown, avg context/turn, top sessions, and tool outputs `>= 10 KB`
+- `~/.claude/projects/**/*.jsonl` — timestamp-exact token burn, cache-hit %, per-model breakdown (with estimated public API list cost), avg context/turn, top sessions (with log size to spot immortal threads), and tool results `>= 10 KB`
+- `~/.codex/sessions/**/*.jsonl` and `~/.codex/archived_sessions/**/*.jsonl` — timestamp-exact token burn (including retired/archived threads so Before/After audits stay accurate), cache-hit %, per-model breakdown (including `gpt-6.3-astra` and `sol` tiers), avg context/turn, top sessions, and tool outputs `>= 10 KB`
+- **Compaction vs. Fresh-Restart Tax** — compares fresh/short (`<=150` turns), medium, long, and post-compaction (`#2+`) turns per CLI, quantifies extra tokens burned past compaction #2, and flags compaction-thrashing threads (`>=5` compactions)
 - **API-equivalent cost summary** — conservative lower-bound estimate using standard short-context public API list prices with prompt caching (excludes `> 272k` long-context surcharges and 1-hour cache-write multipliers); pass `--monthly-plan-usd` to see your API-to-subscription multiplier
 - `~/.codex/automations/*/memory.md` — active vs. paused automations and bloated append-only memory files
 - Oversized `AGENTS.md`, `CLAUDE.md`, `DONE.md`, `BOARD.md`, and `MEMORY.md` files in `~` and `--scan-dir`
