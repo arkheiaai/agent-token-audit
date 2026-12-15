@@ -55,13 +55,16 @@ After running a full follow-on 7-day window (`2026-12-07 11:23 UTC` to `2026-12-
 
 Claude Code and Codex compact very differently: Claude leaves a high post-compaction floor (`2.26x` heavier per turn), whereas Codex holds a tighter token floor (`1.30x`) by lossy-compacting single long threads 60–110 times. Together, staying past compaction #2 burned **~1.08B extra tokens** in one week.
 
-### Optional drop-in fix: `claude_compaction_guard.py` (non-blocking Claude Code hook)
+### Optional drop-in fix: `claude_compaction_guard.py` (non-blocking Claude Code `/clear`-and-go hook)
 
-Measuring the leak doesn't stop it, and hard turn-cap blockers that reject prompts at 2 AM are worse than the burn they try to fix. [`claude_compaction_guard.py`](./claude_compaction_guard.py) is a tiny, zero-dependency, **strictly non-blocking** Claude Code hook (`PreCompact` + `SessionStart` with `matcher: "compact"`):
+Measuring the leak doesn't stop it, and hard turn-cap blockers that reject prompts at 2 AM are worse than the burn they try to fix. [`claude_compaction_guard.py`](./claude_compaction_guard.py) is a tiny, zero-dependency, **strictly non-blocking** Claude Code hook (`PreCompact` + `SessionStart` on `compact` and `clear`):
 
 - Always exits `0` — **never** blocks prompts, rejects work, or stalls overnight runs.
 - Tracks compactions per `session_id` in your OS temp directory (never reads prompts or code; zero network calls).
-- Once a session reaches `--threshold` (default `2`, or `1` to nudge right at the first compaction), it shows a visible `=== ROTATE SESSION ===` terminal banner and injects a reminder for Claude to finish its current atomic step, write a `<=15-line` handover (state, exact file paths + SHA, dead ends ruled out, next step), and print a copy-pasteable `Read <handover> and continue.` one-liner for a fresh session.
+- Once a session reaches `--threshold` (default `2`, or `1` to nudge right at the first compaction), it shows a visible `=== ROTATE SESSION ===` banner and tells Claude to finish its current atomic step and write a `<=15-line` handover to a per-directory temp file (never dirties your git repo) containing: current state + files/SHA, **exact test command & current failures**, **what we tried that failed & why**, and the immediate next step.
+- When you simply type **`/clear`**, the `SessionStart` (`matcher: "clear"`) hook automatically injects that handover straight into your brand-new empty session and atomically consumes it (one-shot, scoped per working directory so it never bleeds across projects or repeats on later unrelated `/clear`s). No `/exit`, no manual copy-paste.
+
+*(Community credits: `/clear` auto-load pattern via `u/Feeling_Swimmer3270`, exact test-command + failure state via `u/Emergency-Rock-7066`, and ruled-out dead ends via `u/AgentYurt`.)*
 
 Add to `~/.claude/settings.json` (adjust the script path and `--threshold 1` or `2`):
 
@@ -87,6 +90,16 @@ Add to `~/.claude/settings.json` (adjust the script path and `--threshold 1` or 
           {
             "type": "command",
             "command": "python3 /path/to/claude_compaction_guard.py --event postcompact --threshold 1",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/claude_compaction_guard.py --event onclear",
             "timeout": 5
           }
         ]
