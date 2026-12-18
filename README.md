@@ -109,6 +109,46 @@ Add to `~/.claude/settings.json` (adjust the script path and `--threshold 1` or 
 }
 ```
 
+### New in v3: subagents get the same treatment (`claude_subagent_context_guard.py`)
+
+The compaction guard only rotates the **main** conversation. Subagents never got that. They run on large-context models, their auto-compact point is very late, and in practice they just keep growing, with every turn re-reading everything. One 7-day window on one laptop: **58 subagents, ~280M tokens, 34 of them past 100k context, the largest at 356k**, and almost none ever compacted.
+
+Making subagents default to a cheaper model helps the price per token but not the bloat. [`claude_subagent_context_guard.py`](./claude_subagent_context_guard.py) gives every subagent the same *hand over, start fresh* cycle as the main window. It is a single `PostToolUse` hook, uses only the standard library, and always exits `0`:
+
+1. **Soft limit (default 120k context tokens).** The subagent is told to finish the step it is on, save or push its work, and write a short handover (goal, what is done with paths/SHAs, what it ran, dead ends, next steps) to a temp file the hook names. Then it returns its report. If it keeps going, the reminder repeats every `--step` tokens (default 40k).
+2. **Hard limit (default soft + 60k).** If the subagent is still running, the hook writes an automatic handover from the subagent's own transcript, unless the subagent already wrote one. The automatic handover holds the original task, its latest notes and its recent tool calls. The hook then stops **that subagent only** (`continue: false`). The main session keeps going.
+3. **Relaunch.** On the main session's next tool call, the same hook says which subagent was stopped and where its handover is. It tells Claude to start a **fresh** agent from the handover, and not to resume the old one, since resuming reloads the bloated context.
+
+The hook works out where it is running from the `agent_id` field Claude Code puts in hook input inside subagents. A user-level install therefore covers every subagent (and in-process teammate) in every project. In the main conversation it only delivers relaunch notices.
+
+Add to `~/.claude/settings.json` (merge with any existing `PostToolUse` hooks):
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/claude_subagent_context_guard.py --soft 120000 --hard 180000",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "env": { "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet" }
+}
+```
+
+The `env` line is optional. It makes subagents that don't name a model run on Sonnet, while an explicit model on the Agent call still wins. Pass `--agent-type Explore --soft 1000 --hard 1000` to try the full stop-and-relaunch cycle safely on a single throwaway subagent.
+
+Unlike the compaction guard, this hook **reads the subagent's local transcript**: the tail, to get the current context size, and, only at the hard limit, the task and recent notes to write the handover. Handovers stay in your OS temp directory (`claude-subagent-guard/`). Nothing is sent anywhere, and state older than 14 days is pruned.
+
+Side note from the same audit: an empty subagent already starts at roughly **57k tokens** (system prompt, `CLAUDE.md`, memory index), before doing anything. Spawning one for a two-line job costs more than doing the job in the main session.
+
 ### What this script does NOT do
 
 - Does not read, log, or transmit prompt text, code, or secrets (zero network calls, strictly read-only).
