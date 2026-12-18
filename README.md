@@ -160,3 +160,7 @@ See [`CONTEXT-HYGIENE.md`](./CONTEXT-HYGIENE.md) for the 7-rule block I added to
 ## License
 
 MIT
+
+---
+
+*Built while running multi-agent engineering workflows at [Arkheia](https://arkheia.ai/detection/developers/): early-beta risk alerts for coding agents (starting with DeepSeek V4.1 Flash via MCP or API proxy).*
