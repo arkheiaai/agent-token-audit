@@ -143,13 +143,13 @@ Add to `~/.claude/settings.json` (merge with any existing `PostToolUse` hooks):
 }
 ```
 
-The `env` line is optional. It makes subagents that don't name a model run on Sonnet, while an explicit model on the Agent call still wins. Pass `--agent-type Explore --soft 1000 --hard 1000` to try the full stop-and-relaunch cycle safely on a single throwaway subagent.
+The `env` line is optional. It makes subagents that don't name a model run on Sonnet, while an explicit model on the Agent call still wins. To watch the full stop-and-relaunch cycle once, add a second, temporary hook entry with `--agent-type Explore --soft 1000 --hard 1000 --state-dir /tmp/guard-trial`, run one throwaway Explore subagent, then **remove that entry** (otherwise every Explore agent, including the relaunched one, is stopped at once). Tests: `python3 -m unittest -v test_claude_subagent_context_guard`.
 
-Unlike the compaction guard, this hook **reads the subagent's local transcript**: the tail, to get the current context size, and, only at the hard limit, the task and recent notes to write the handover. Handovers stay in your OS temp directory (`claude-subagent-guard/`). Nothing is sent anywhere, and state older than 14 days is pruned.
+Unlike the compaction guard, this hook **reads the subagent's local transcript**. It reads the end of the file to get the current context size. Only at the hard limit does it also read the task and recent notes to write the handover. Handovers contain that task text, so they are kept in a private per-user folder, `~/.claude/subagent-guard/`. The folder is mode 0700 and owner-checked, and the hook refuses to use it if it is a symlink. Files are written as 0600, via a temp file and an atomic rename that never follows symlinks. Nothing is sent anywhere, and state older than 14 days is pruned.
 
 Side note from the same audit: an empty subagent already starts at roughly **57k tokens** (system prompt, `CLAUDE.md`, memory index), before doing anything. Spawning one for a two-line job costs more than doing the job in the main session.
 
-### What this script does NOT do
+### What `audit_agent_burn.py` does NOT do
 
 - Does not read, log, or transmit prompt text, code, or secrets (zero network calls, strictly read-only).
 - Does not model `>272k` long-context API surcharges or 1-hour cache-write multipliers (so API list estimates are a conservative lower bound).
