@@ -94,22 +94,26 @@ def private_dir(path: str) -> bool:
 def write_private(path: str, data: str) -> bool:
     """Atomic 0600 write: O_EXCL|O_NOFOLLOW temp file in the same dir, then os.replace."""
     d = os.path.dirname(path)
-    if not private_dir(d):
-        return False
-    tmp = os.path.join(d, f".{os.path.basename(path)}.{secrets.token_hex(6)}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(tmp, flags, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
-        return True
-    except OSError:
+    for _attempt in range(2):  # a concurrent prune() may remove an empty dir under us: retry once
+        if not private_dir(d):
+            return False
+        tmp = os.path.join(d, f".{os.path.basename(path)}.{secrets.token_hex(6)}.tmp")
         try:
-            os.unlink(tmp)
+            fd = os.open(tmp, flags, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+            return True
+        except FileNotFoundError:
+            continue
         except OSError:
-            pass
-        return False
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False
+    return False
 
 
 def read_json(path: str) -> dict:
@@ -280,7 +284,10 @@ def prune(state_dir: str) -> None:
                 pass
         if root != state_dir:
             try:
-                os.rmdir(root)  # only succeeds when empty
+                # Only old, empty dirs: a fresh empty dir may be one a concurrent hook has just
+                # created and is about to write into (Gemini R3 P2-1).
+                if now - os.lstat(root).st_mtime > MAX_AGE_SEC:
+                    os.rmdir(root)  # only succeeds when empty
             except OSError:
                 pass
 

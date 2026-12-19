@@ -159,6 +159,48 @@ class GuardTest(unittest.TestCase):
         rel = os.path.join(self.state, "relaunch", "S1")
         self.assertEqual(sorted(os.listdir(rel)), sorted(f"{a}.json" for a in aids))
 
+    def _load(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("guard_mod_r3", GUARD)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_prune_keeps_fresh_empty_dirs(self):
+        # Gemini R3 P2-1: prune must not remove an empty dir another hook just created.
+        mod = self._load()
+        fresh = os.path.join(self.state, "relaunch", "S9")
+        os.makedirs(fresh, mode=0o700)
+        old = os.path.join(self.state, "relaunch", "S8")
+        os.makedirs(old, mode=0o700)
+        past = os.path.getmtime(old) - mod.MAX_AGE_SEC - 60
+        os.utime(old, (past, past))
+        mod.prune(self.state)
+        self.assertTrue(os.path.isdir(fresh))
+        self.assertFalse(os.path.exists(old))
+
+    def test_write_survives_dir_removed_mid_write(self):
+        # Gemini R3 P2-1: the target dir vanishes between private_dir() and open(); one retry.
+        mod = self._load()
+        target = os.path.join(self.state, "relaunch", "S1", "A1.json")
+        real_open = os.open
+        calls = {"n": 0}
+
+        def vanishing_open(p, flags, mode=0o777):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                os.rmdir(os.path.dirname(p))  # the "other" hook's prune wins the race
+                raise FileNotFoundError(p)
+            return real_open(p, flags, mode)
+
+        mod.os.open = vanishing_open
+        try:
+            self.assertTrue(mod.write_private(target, "{}"))
+        finally:
+            mod.os.open = real_open
+        with open(target) as fh:
+            self.assertEqual(fh.read(), "{}")
+
     # ------------------------------------------------------------------ review P2-2: context measure
     def test_trailing_synthetic_and_zero_usage_are_skipped(self):
         synth = assistant(0, model="<synthetic>")
