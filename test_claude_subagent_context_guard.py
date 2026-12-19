@@ -122,6 +122,43 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(self.run_guard(self.sub()))
         self.assertEqual(os.listdir(real), [])
 
+    def test_concurrent_mkdir_race_is_tolerated(self):
+        # Gemini R2 P2-1: another hook creates the dir between lexists() and mkdir().
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("guard_mod", GUARD)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        target = os.path.join(self.root, "racy")
+        real_mkdir = os.mkdir
+
+        def racing_mkdir(path, mode=0o777):
+            real_mkdir(path, 0o700)  # the "other" hook wins the race
+            raise FileExistsError(path)
+
+        mod.os.mkdir = racing_mkdir
+        try:
+            self.assertTrue(mod.private_dir(target))
+        finally:
+            mod.os.mkdir = real_mkdir
+        self.assertEqual(stat.S_IMODE(os.lstat(target).st_mode), 0o700)
+
+    def test_parallel_hard_stops_all_relaunch(self):
+        # Gemini R2 repro: several subagents hit --hard at once on a cold state dir.
+        import concurrent.futures as cf
+        aids = ["A1", "A2", "A3", "A4", "A5", "A6"]
+        for aid in aids:
+            with open(os.path.join(self.proj, "S1", "subagents", f"agent-{aid}.jsonl"), "w") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "task"}}) + "\n")
+                f.write(json.dumps(assistant(185_000)) + "\n")
+        def go(aid):
+            inp = dict(self.sub()); inp["agent_id"] = aid
+            return self.run_guard(inp)
+        with cf.ThreadPoolExecutor(len(aids)) as ex:
+            outs = list(ex.map(go, aids))
+        self.assertTrue(all(o and o.get("continue") is False for o in outs), outs)
+        rel = os.path.join(self.state, "relaunch", "S1")
+        self.assertEqual(sorted(os.listdir(rel)), sorted(f"{a}.json" for a in aids))
+
     # ------------------------------------------------------------------ review P2-2: context measure
     def test_trailing_synthetic_and_zero_usage_are_skipped(self):
         synth = assistant(0, model="<synthetic>")

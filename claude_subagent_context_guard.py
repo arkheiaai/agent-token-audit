@@ -72,7 +72,10 @@ def private_dir(path: str) -> bool:
             parent = os.path.dirname(path)
             if parent and parent != path and not os.path.lexists(parent):
                 os.makedirs(parent, mode=0o700, exist_ok=True)  # only reached for the top-level state dir
-            os.mkdir(path, 0o700)
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                pass  # a concurrent hook created it first; the lstat checks below still apply
         st = os.lstat(path)
     except OSError:
         return False
