@@ -67,28 +67,29 @@ def safe(s: str) -> str:
 # ---------------------------------------------------------------- private storage
 def private_dir(path: str) -> bool:
     """Create (0700) or accept an existing directory only if it is ours and not a symlink."""
-    try:
-        if not os.path.lexists(path):
-            parent = os.path.dirname(path)
-            if parent and parent != path and not os.path.lexists(parent):
-                os.makedirs(parent, mode=0o700, exist_ok=True)  # only reached for the top-level state dir
-            try:
-                os.mkdir(path, 0o700)
-            except FileExistsError:
-                pass  # a concurrent hook created it first; the lstat checks below still apply
-        st = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        return False
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
-        return False
-    if st.st_mode & 0o077:
+    for _attempt in range(2):  # a concurrent prune() may remove an old empty dir mid-call: retry once
         try:
-            os.chmod(path, 0o700)
+            if not os.path.lexists(path):
+                parent = os.path.dirname(path)
+                if parent and parent != path and not os.path.lexists(parent):
+                    os.makedirs(parent, mode=0o700, exist_ok=True)
+                try:
+                    os.mkdir(path, 0o700)
+                except FileExistsError:
+                    pass  # a concurrent hook created it first; the lstat checks below still apply
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                return False
+            if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                return False
+            if st.st_mode & 0o077:
+                os.chmod(path, 0o700)
+            return True
+        except FileNotFoundError:
+            continue
         except OSError:
             return False
-    return True
+    return False
 
 
 def write_private(path: str, data: str) -> bool:

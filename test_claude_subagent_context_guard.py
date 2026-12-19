@@ -201,6 +201,50 @@ class GuardTest(unittest.TestCase):
         with open(target) as fh:
             self.assertEqual(fh.read(), "{}")
 
+    def test_private_dir_retries_when_existing_dir_pruned_before_lstat(self):
+        # Gemini R4 P3-1 case 1: S1 exists at lexists(), prune removes it before lstat().
+        mod = self._load()
+        s1 = os.path.join(self.state, "relaunch", "S1")
+        os.makedirs(s1, mode=0o700)
+        real_lstat = os.lstat
+        seen = {"n": 0}
+
+        def racing_lstat(p, *a, **kw):
+            if p == s1:
+                seen["n"] += 1
+                if seen["n"] == 2:  # call 1 is lexists(); call 2 is the lstat() after it
+                    os.rmdir(s1)
+            return real_lstat(p, *a, **kw)
+
+        mod.os.lstat = racing_lstat
+        try:
+            self.assertTrue(mod.write_private(os.path.join(s1, "A1.json"), "{}"))
+        finally:
+            mod.os.lstat = real_lstat
+        self.assertTrue(os.path.isfile(os.path.join(s1, "A1.json")))
+
+    def test_private_dir_retries_when_parent_pruned_before_mkdir(self):
+        # Gemini R4 P3-1 case 2: relaunch/ exists at lexists(parent), prune removes it before mkdir(S1).
+        mod = self._load()
+        rel = os.path.join(self.state, "relaunch")
+        os.makedirs(rel, mode=0o700)
+        s1 = os.path.join(rel, "S1")
+        real_mkdir = os.mkdir
+        seen = {"n": 0}
+
+        def racing_mkdir(p, *a, **kw):
+            seen["n"] += 1
+            if seen["n"] == 1 and p == s1:
+                os.rmdir(rel)
+            return real_mkdir(p, *a, **kw)
+
+        mod.os.mkdir = racing_mkdir
+        try:
+            self.assertTrue(mod.write_private(os.path.join(s1, "A1.json"), "{}"))
+        finally:
+            mod.os.mkdir = real_mkdir
+        self.assertTrue(os.path.isfile(os.path.join(s1, "A1.json")))
+
     # ------------------------------------------------------------------ review P2-2: context measure
     def test_trailing_synthetic_and_zero_usage_are_skipped(self):
         synth = assistant(0, model="<synthetic>")
